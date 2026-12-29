@@ -73,8 +73,7 @@ async def test_nunca_promete_la_misma_mesa_dos_veces():
     a = await herramientas.ejecutar(ctx, "crear_reserva", {
         "nombre": "Ana", "personas": 4, "fecha": "2026-11-06", "hora": "21:00",
         "confirmado_por_cliente": True})
-    otro = contexto()
-    otro.almacen = ctx.almacen  # otra llamada, misma base
+    otro = contexto_con(ctx, "+522229876543")  # otro cliente, misma base
     b = await herramientas.ejecutar(otro, "crear_reserva", {
         "nombre": "Beto", "personas": 4, "fecha": "2026-11-06", "hora": "21:00",
         "confirmado_por_cliente": True})
@@ -139,16 +138,16 @@ async def test_si_es_tarde_ofrece_el_dia_siguiente():
 async def test_dia_lleno_salta_al_siguiente_y_avisa():
     ctx = contexto()
     (await ctx.almacen.reglas("demo")).cupo_personas = 4
-    for hora in ("13:00", "14:30", "16:00", "17:30"):  # domingo lleno de 1 a 7 pm
-        await herramientas.ejecutar(contexto_con(ctx), "crear_reserva", {
+    for i, hora in enumerate(("13:00", "14:30", "16:00", "17:30")):  # domingo lleno de 1 a 7 pm
+        await herramientas.ejecutar(contexto_con(ctx, f"+52222000000{i}"), "crear_reserva", {
             "nombre": "X", "personas": 4, "fecha": "2026-11-08", "hora": hora,
             "confirmado_por_cliente": True})
     r = await herramientas.ejecutar(ctx, "buscar_horarios", {"personas": 2, "fecha": "2026-11-08"})
     assert r["dia"] == "martes 10 de noviembre" and "aviso" in r  # lunes cierra
 
 
-def contexto_con(ctx):
-    return Contexto(ctx.almacen, ctx.restaurante, "llamada", "+522221234567", reloj=lambda: AHORA)
+def contexto_con(ctx, telefono="+522221234567"):
+    return Contexto(ctx.almacen, ctx.restaurante, "llamada", telefono, reloj=lambda: AHORA)
 
 
 async def test_no_registra_sin_confirmacion_del_cliente():

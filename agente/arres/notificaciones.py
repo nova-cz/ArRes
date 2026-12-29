@@ -13,6 +13,10 @@ from .textos import fecha_legible
 log = logging.getLogger("arres.notificaciones")
 
 
+class SinPlantilla(RuntimeError):
+    """Falta configurar la plantilla de Meta: el cliente no se enteró y hay que llamarle."""
+
+
 def texto_para(reserva: Reserva, restaurante: Restaurante) -> str | None:
     cuando = fecha_legible(reserva.inicio.astimezone(restaurante_tz(restaurante))) \
         if reserva.inicio else "la fecha que pediste"
@@ -32,7 +36,8 @@ def restaurante_tz(restaurante: Restaurante) -> ZoneInfo:
 
 
 async def avisar_cambio(almacen: Almacen, reserva: Reserva) -> str | None:
-    """Manda el aviso que corresponda al estado actual. Devuelve el texto enviado (o None)."""
+    """Manda el aviso que corresponda al estado actual. Devuelve el texto enviado, o None si
+    no hay nada que avisar. Si no se pudo mandar, lanza el error."""
     restaurante = await almacen.restaurante(reserva.restaurante_id)
     texto = texto_para(reserva, restaurante) if restaurante else None
     if not texto or not reserva.telefono:
@@ -48,8 +53,8 @@ async def avisar_cambio(almacen: Almacen, reserva: Reserva) -> str | None:
                 else "WHATSAPP_PLANTILLA_RECHAZADA"
             plantilla = config.env(clave)
             if not plantilla:
-                log.warning("Falta %s en .env: no se pudo avisar a %s", clave, reserva.telefono)
-                return None
+                raise SinPlantilla(f"Falta {clave} en .env: no se pudo avisar a la reserva "
+                                   f"{reserva.id}")
             cuando = fecha_legible(reserva.inicio.astimezone(restaurante_tz(restaurante))) \
                 if reserva.inicio else ""
             await whatsapp.enviar_plantilla(

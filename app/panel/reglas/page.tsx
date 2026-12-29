@@ -12,6 +12,7 @@ const NUMEROS: [keyof Reglas, string, string][] = [
   ["anticipacion_min", "Anticipación mínima", "Minutos antes de la reserva"],
   ["tolerancia_min", "Tolerancia", "Minutos de espera antes de liberar la mesa"],
   ["max_faltas", "Faltas permitidas", "Con estas, ya no se confirma sola"],
+  ["max_activas", "Reservas por cliente", "Próximas, por teléfono; si quiere más, pasa al equipo"],
 ];
 
 export default function ReglasPage() {

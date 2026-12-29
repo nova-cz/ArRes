@@ -76,7 +76,8 @@ pytest
 ## 2. Conectar Supabase (base compartida con el panel)
 
 1. Crea un proyecto en https://supabase.com (gratis).
-2. **SQL Editor** → pega todo `supabase/esquema.sql` → **Run**.
+2. **SQL Editor** → pega todo `supabase/esquema.sql` → **Run**. Si tu base ya existía, corre
+   solo las migraciones que te falten; sin la `migracion_06` el agente no puede reservar.
 3. **Project Settings → API**: copia `URL` y `service_role key` a `SUPABASE_URL` y
    `SUPABASE_SERVICE_ROLE_KEY` en `.env`.
 
@@ -101,6 +102,8 @@ nunca en el panel web ni en GitHub.
   `creado_en`, márcala en rojo.
 - **Reglas editables:** tabla `reglas` (horario, cupo, máximo por grupo, anticipación,
   `auto_aprobar_hasta`). El agente las lee en cada conversación.
+- **Aviso fallido:** si `aviso_fallido` es verdadero, WhatsApp no pudo avisarle al cliente
+  después de aprobar o rechazar: el equipo tiene que llamarle.
 - **Historial:** tabla `mensajes` (WhatsApp y transcripción de llamadas).
 
 ### Aviso cuando el panel aprueba
@@ -138,9 +141,9 @@ y `python voz/bot.py -t twilio`. **No actives `MODO_PRUEBA` en el servidor públ
 
 ## Pendiente
 
-- Cancelar o cambiar una reserva por el propio agente (hoy se escala al equipo).
 - Recordatorio por WhatsApp el día de la reserva.
-- Si dos llamadas piden el último lugar en el mismo segundo, las dos podrían quedar
-  pendientes; el equipo lo ve al aprobar. Para producción conviene una función en Postgres
-  que revise y guarde en un solo paso.
+- El cupo se cuenta en personas, no en mesas: dos personas en una mesa de cuatro dejan
+  "libres" dos lugares que no se pueden vender. Falta dar de alta las mesas.
+- Límite por cliente (`reglas.max_activas`): en llamadas, quien marca varias veces y dicta
+  teléfonos distintos lo puede saltar. Falta guardar el número desde el que llaman.
 - Medir latencia y costo real por minuto en los pilotos.

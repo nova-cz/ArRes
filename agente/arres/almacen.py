@@ -13,6 +13,7 @@ from typing import Protocol
 
 import httpx
 
+from .disponibilidad import ocupacion_maxima
 from .modelos import NO_LLEGO, Conocimiento, Reglas, Reserva, Restaurante
 
 
@@ -28,13 +29,19 @@ class Almacen(Protocol):
     ) -> list[Reserva]: ...
     async def reserva(self, reserva_id: str) -> Reserva | None: ...
     async def crear_reserva(self, reserva: Reserva) -> Reserva: ...
+    async def crear_reserva_con_cupo(self, reserva: Reserva) -> Reserva | None:
+        """Revisa el cupo y guarda en un solo paso. None = ya no hay lugar."""
+        ...
     async def cambiar_estado(self, reserva_id: str, estado: str) -> Reserva | None: ...
     async def marcar_notificada(self, reserva_id: str) -> None: ...
+    async def marcar_aviso_fallido(self, reserva_id: str) -> None: ...
     async def contar_faltas(self, restaurante_id: str, telefono: str) -> int: ...
     async def reservas_de_telefono(
         self, restaurante_id: str, telefono: str, desde: datetime
     ) -> list[Reserva]: ...
-    async def actualizar_reserva(self, reserva_id: str, cambios: dict) -> Reserva | None: ...
+    async def mover_reserva_con_cupo(self, reserva_id: str, cambios: dict) -> Reserva | None:
+        """Igual que crear_reserva_con_cupo, para cambiar día, hora o personas."""
+        ...
     async def guardar_mensaje(
         self, restaurante_id: str, telefono: str, canal: str, rol: str, texto: str
     ) -> None: ...
@@ -132,6 +139,18 @@ class AlmacenMemoria:
         self.reservas[reserva.id] = reserva
         return reserva
 
+    def _cabe(self, restaurante_id, inicio, fin, personas, excluir=""):
+        otras = [r for r in self.reservas.values()
+                 if r.restaurante_id == restaurante_id and r.inicio and r.id != excluir]
+        cupo = self._reglas[restaurante_id].cupo_personas
+        return ocupacion_maxima(otras, inicio, fin) + personas <= cupo
+
+    async def crear_reserva_con_cupo(self, reserva):
+        # Sin await entre revisar y guardar: nadie se mete en medio.
+        if not self._cabe(reserva.restaurante_id, reserva.inicio, reserva.fin, reserva.personas):
+            return None
+        return await self.crear_reserva(reserva)
+
     async def cambiar_estado(self, reserva_id, estado):
         reserva = self.reservas.get(reserva_id)
         if reserva:
@@ -146,11 +165,13 @@ class AlmacenMemoria:
             key=lambda r: r.inicio,
         )
 
-    async def actualizar_reserva(self, reserva_id, cambios):
+    async def mover_reserva_con_cupo(self, reserva_id, cambios):
         reserva = self.reservas.get(reserva_id)
-        if reserva:
-            for campo, valor in cambios.items():
-                setattr(reserva, campo, valor)
+        if not reserva or not self._cabe(reserva.restaurante_id, cambios["inicio"],
+                                         cambios["fin"], cambios["personas"], reserva_id):
+            return None
+        for campo, valor in cambios.items():
+            setattr(reserva, campo, valor)
         return reserva
 
     async def contar_faltas(self, restaurante_id, telefono):
@@ -160,7 +181,11 @@ class AlmacenMemoria:
 
     async def marcar_notificada(self, reserva_id):
         if reserva_id in self.reservas:
-            self.reservas[reserva_id].extra["notificado_en"] = _ahora()
+            self.reservas[reserva_id].extra.update(notificado_en=_ahora(), aviso_fallido=False)
+
+    async def marcar_aviso_fallido(self, reserva_id):
+        if reserva_id in self.reservas:
+            self.reservas[reserva_id].extra["aviso_fallido"] = True
 
     async def guardar_mensaje(self, restaurante_id, telefono, canal, rol, texto):
         self._mensajes.append({
@@ -201,7 +226,7 @@ def _a_reglas(fila: dict) -> Reglas:
     horario = {int(dia): [tuple(t) for t in turnos] for dia, turnos in fila["horario"].items()}
     campos = ("duracion_min", "intervalo_min", "cupo_personas", "max_personas",
               "anticipacion_min", "dias_max_adelanto", "auto_aprobar_hasta", "minutos_alerta",
-              "tolerancia_min", "max_faltas")
+              "tolerancia_min", "max_faltas", "max_activas")
     return Reglas(horario=horario, **{c: fila[c] for c in campos if fila.get(c) is not None})
 
 
@@ -219,7 +244,8 @@ def _a_reserva(fila: dict) -> Reserva:
         notas=fila.get("notas") or "",
         motivo_escalada=fila.get("motivo_escalada") or "",
         creado_en=_fecha(fila.get("creado_en")),
-        extra={"notificado_en": fila.get("notificado_en")},
+        extra={"notificado_en": fila.get("notificado_en"),
+               "aviso_fallido": bool(fila.get("aviso_fallido"))},
     )
 
 
@@ -318,6 +344,29 @@ class AlmacenSupabase:
         respuesta.raise_for_status()
         return _a_reserva(respuesta.json()[0])
 
+    async def _rpc_reserva(self, funcion: str, datos: dict) -> Reserva | None:
+        respuesta = await self._http.post(f"/rpc/{funcion}", json=datos)
+        if respuesta.status_code == 404:
+            raise RuntimeError(f"Falta la función {funcion} en la base: corre "
+                               "supabase/migracion_06_reservas_seguras.sql")
+        respuesta.raise_for_status()
+        filas = respuesta.json()
+        return _a_reserva(filas[0]) if filas else None
+
+    async def crear_reserva_con_cupo(self, reserva):
+        return await self._rpc_reserva("crear_reserva_con_cupo", {
+            "p_restaurante": reserva.restaurante_id,
+            "p_nombre": reserva.nombre,
+            "p_telefono": reserva.telefono,
+            "p_personas": reserva.personas,
+            "p_inicio": reserva.inicio.isoformat(),
+            "p_fin": reserva.fin.isoformat(),
+            "p_estado": reserva.estado,
+            "p_canal": reserva.canal,
+            "p_notas": reserva.notas,
+            "p_motivo": reserva.motivo_escalada,
+        })
+
     async def cambiar_estado(self, reserva_id, estado):
         respuesta = await self._http.patch(
             "/reservas", params={"id": f"eq.{reserva_id}"}, json={"estado": estado},
@@ -336,15 +385,15 @@ class AlmacenSupabase:
         })
         return [_a_reserva(f) for f in filas]
 
-    async def actualizar_reserva(self, reserva_id, cambios):
-        datos = {k: (v.isoformat() if isinstance(v, datetime) else v) for k, v in cambios.items()}
-        respuesta = await self._http.patch(
-            "/reservas", params={"id": f"eq.{reserva_id}"}, json=datos,
-            headers={"Prefer": "return=representation"},
-        )
-        respuesta.raise_for_status()
-        filas = respuesta.json()
-        return _a_reserva(filas[0]) if filas else None
+    async def mover_reserva_con_cupo(self, reserva_id, cambios):
+        return await self._rpc_reserva("mover_reserva_con_cupo", {
+            "p_reserva": reserva_id,
+            "p_personas": cambios["personas"],
+            "p_inicio": cambios["inicio"].isoformat(),
+            "p_fin": cambios["fin"].isoformat(),
+            "p_estado": cambios["estado"],
+            "p_motivo": cambios.get("motivo_escalada"),
+        })
 
     async def contar_faltas(self, restaurante_id, telefono):
         filas = await self._varios("reservas", {
@@ -358,7 +407,13 @@ class AlmacenSupabase:
     async def marcar_notificada(self, reserva_id):
         respuesta = await self._http.patch(
             "/reservas", params={"id": f"eq.{reserva_id}"},
-            json={"notificado_en": _ahora().isoformat()},
+            json={"notificado_en": _ahora().isoformat(), "aviso_fallido": False},
+        )
+        respuesta.raise_for_status()
+
+    async def marcar_aviso_fallido(self, reserva_id):
+        respuesta = await self._http.patch(
+            "/reservas", params={"id": f"eq.{reserva_id}"}, json={"aviso_fallido": True},
         )
         respuesta.raise_for_status()
 

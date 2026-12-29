@@ -13,14 +13,14 @@ export const TZ = "America/Mexico_City";
 export type Reserva = {
   id: string; nombre: string; telefono: string; personas: number;
   inicio: string | null; estado: string; canal: string;
-  notas: string; motivo_escalada: string; creado_en: string;
+  notas: string; motivo_escalada: string; creado_en: string; aviso_fallido: boolean;
 };
 
 export type Reglas = {
   restaurante_id: string; horario: Record<string, [string, string][]>;
   duracion_min: number; intervalo_min: number; cupo_personas: number; max_personas: number;
   anticipacion_min: number; dias_max_adelanto: number; auto_aprobar_hasta: number;
-  minutos_alerta: number; tolerancia_min: number; max_faltas: number;
+  minutos_alerta: number; tolerancia_min: number; max_faltas: number; max_activas: number;
 };
 
 export const hora = (iso: string) =>

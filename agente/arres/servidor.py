@@ -5,11 +5,13 @@ Correr en local:  uvicorn arres.servidor:app --reload --port 8000
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import logging
 from collections import deque
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from weakref import WeakValueDictionary
 
 from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse
@@ -25,6 +27,8 @@ log = logging.getLogger("arres.servidor")
 
 app = FastAPI(title="ArRES agente")
 _vistos: deque[str] = deque(maxlen=1000)  # Meta reintenta avisos: no contestar dos veces
+# Un turno por cliente: si manda tres mensajes seguidos se contestan en orden, no a la vez.
+_turnos: WeakValueDictionary[tuple[str, str], asyncio.Lock] = WeakValueDictionary()
 
 
 @app.get("/salud")
@@ -69,13 +73,15 @@ async def _atender_whatsapp(mensaje: dict) -> None:
         return
     telefono = normalizar_telefono(mensaje["telefono"])
     ctx = Contexto(almacen, restaurante, "whatsapp", telefono)
-    try:
-        respuesta = await cerebro.responder(ctx, mensaje["texto"])
-    except Exception:
-        log.exception("Falló el agente con el mensaje de %s", telefono)
-        respuesta = ("Perdón, tuve un problema técnico. En un momento te contesta alguien "
-                     "del equipo.")
-    await whatsapp.enviar_texto(restaurante.whatsapp_phone_number_id, telefono, respuesta)
+    turno = _turnos.setdefault((restaurante.id, telefono), asyncio.Lock())
+    async with turno:
+        try:
+            respuesta = await cerebro.responder(ctx, mensaje["texto"])
+        except Exception:
+            log.exception("Falló el agente con el mensaje de %s", telefono)
+            respuesta = ("Perdón, tuve un problema técnico. En un momento te contesta alguien "
+                         "del equipo.")
+        await whatsapp.enviar_texto(restaurante.whatsapp_phone_number_id, telefono, respuesta)
 
 
 # ---------------------------------------------------------------------------
@@ -98,7 +104,13 @@ async def reserva_actualizada(
     reserva = await almacen.reserva(nuevo["id"])
     if not reserva:
         raise HTTPException(404, "Reserva no encontrada")
-    return {"enviado": await notificaciones.avisar_cambio(almacen, reserva)}
+    try:
+        return {"enviado": await notificaciones.avisar_cambio(almacen, reserva)}
+    except Exception:
+        # El panel lo muestra como "No se le avisó" para que alguien del equipo le llame.
+        log.exception("No se pudo avisar de la reserva %s", reserva.id)
+        await almacen.marcar_aviso_fallido(reserva.id)
+        return {"enviado": None, "fallo": True}
 
 
 # ---------------------------------------------------------------------------

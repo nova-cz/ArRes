@@ -28,7 +28,8 @@ class Contexto:
     canal: str  # "llamada" o "whatsapp"
     telefono: str = ""  # número del cliente si ya lo conocemos (identificador de llamada o WhatsApp)
     reloj: Callable[[], datetime] = field(default=lambda: datetime.now(timezone.utc))
-    # Reservas creadas en esta conversación (para no duplicar si la IA repite la acción).
+    # Reservas creadas en esta conversación: también cuentan para el límite por cliente,
+    # aunque en una llamada dicten un teléfono distinto para cada una.
     creadas: list[str] = field(default_factory=list)
 
     @property
@@ -50,6 +51,14 @@ def _leer_momento(ctx: Contexto, fecha: str, hora: str) -> datetime:
         return datetime(dia.year, dia.month, dia.day, h, m, tzinfo=ctx.tz)
     except (ValueError, AttributeError) as error:
         raise ValueError("Usa fecha AAAA-MM-DD y hora HH:MM en formato de 24 horas.") from error
+
+
+def _telefono_cliente(ctx: Contexto, dicho: str) -> str:
+    """En WhatsApp vale el número que escribe, no el que diga: si no, bastaría con dictar
+    el teléfono de otra persona para ver o cancelar su reserva."""
+    if ctx.canal == "whatsapp" and ctx.telefono:
+        return normalizar_telefono(ctx.telefono)
+    return normalizar_telefono(dicho or ctx.telefono)
 
 
 async def _reservas_semana(ctx: Contexto, desde: datetime) -> list[Reserva]:
@@ -146,24 +155,42 @@ async def crear_reserva(
                 "siguiente_paso": "Antes de registrar, repite nombre, día, hora, personas y "
                                   "teléfono en una frase, espera el sí y vuelve a usar "
                                   "crear_reserva con confirmado_por_cliente=true."}
-    telefono = normalizar_telefono(telefono or ctx.telefono)
+    telefono = _telefono_cliente(ctx, telefono)
     if not telefono:
         return {"error": "Falta el teléfono del cliente. Pídeselo para mandarle la confirmación."}
     inicio = _leer_momento(ctx, fecha, hora)
     personas = int(personas)
 
-    # Si la IA repite la acción con los mismos datos, no se duplica la reserva.
-    for reserva_id in ctx.creadas:
-        previa = await ctx.almacen.reserva(reserva_id)
-        if previa and previa.inicio == inicio and previa.personas == personas:
-            return {"estado": previa.estado, "reserva_id": previa.id, "nota": "Ya estaba registrada."}
+    reglas = await ctx.almacen.reglas(ctx.restaurante.id)
+    fin = inicio + timedelta(minutes=reglas.duracion_min)
+
+    propias = [r for r in await ctx.almacen.reservas_de_telefono(
+                   ctx.restaurante.id, telefono, ctx.ahora() - timedelta(minutes=reglas.duracion_min))
+               if r.estado in (CONFIRMADA, PENDIENTE)]
+    for previa in propias:
+        # La IA repitió la acción (en este mensaje o en otro): no se duplica la reserva.
+        if (previa.inicio == inicio and previa.personas == personas
+                and nombre_coincide(nombre, previa.nombre)):
+            return {"registrada": True, "estado": previa.estado, "reserva_id": previa.id,
+                    "nota": "Ya estaba registrada."}
+        if previa.inicio < fin and previa.fin > inicio:
+            # Sin detalles: en una llamada pueden dictar el teléfono de alguien más.
+            return {"registrada": False, "motivo": "ya_tiene_reserva",
+                    "mensaje": "Con ese teléfono no se puede registrar otra reserva a esa hora.",
+                    "siguiente_paso": "Pregunta si quiere cambiar esa reserva (buscar_mis_reservas "
+                                      "y cambiar_reserva). Si necesita otra mesa a la misma hora, "
+                                      "usa escalar_a_humano."}
+    if max(len(propias), len(ctx.creadas)) >= reglas.max_activas:
+        return {"registrada": False, "motivo": "limite_reservas",
+                "mensaje": f"Por cliente se toman hasta {reglas.max_activas} reservas próximas.",
+                "siguiente_paso": "Explica que otra reserva la tiene que ver el equipo y usa "
+                                  "escalar_a_humano."}
 
     # Se vuelve a revisar justo antes de guardar: pudo entrar otra reserva mientras hablaban.
     revision = await _revisar(ctx, inicio, personas)
     if not revision.disponible:
         return {"registrada": False, **_respuesta_revision(revision)}
 
-    reglas = await ctx.almacen.reglas(ctx.restaurante.id)
     estado = CONFIRMADA if personas <= reglas.auto_aprobar_hasta else PENDIENTE
     # Quien ya faltó varias veces no se confirma solo: lo decide el equipo.
     faltas = await ctx.almacen.contar_faltas(ctx.restaurante.id, telefono)
@@ -171,26 +198,30 @@ async def crear_reserva(
     if faltas >= reglas.max_faltas:
         estado = PENDIENTE
         motivo = f"El cliente tiene {faltas} inasistencias previas."
-    reserva = await ctx.almacen.crear_reserva(Reserva(
+    reserva = await ctx.almacen.crear_reserva_con_cupo(Reserva(
         restaurante_id=ctx.restaurante.id,
         nombre=nombre.strip(),
         telefono=telefono,
         personas=personas,
         inicio=inicio,
-        fin=inicio + timedelta(minutes=reglas.duracion_min),
+        fin=fin,
         estado=estado,
         canal=ctx.canal,
         notas=notas.strip(),
         motivo_escalada=motivo,
     ))
+    if not reserva:  # otro cliente ganó el último lugar entre la revisión y el guardado
+        return {"registrada": False, **_respuesta_revision(await _revisar(ctx, inicio, personas))}
     ctx.creadas.append(reserva.id)
     if estado == CONFIRMADA:
         # Se confirmó en la llamada (regla auto_aprobar_hasta). Si hay WhatsApp
         # configurado, además se manda el comprobante; si no, no pasa nada.
-        try:
-            await notificaciones.avisar_cambio(ctx.almacen, reserva)
-        except Exception:  # la reserva ya quedó; un fallo de WhatsApp no la deshace
-            log.exception("No se pudo mandar la confirmación de %s", reserva.id)
+        # En WhatsApp no: la respuesta del agente ya es la confirmación.
+        if ctx.canal != "whatsapp":
+            try:
+                await notificaciones.avisar_cambio(ctx.almacen, reserva)
+            except Exception:  # la reserva ya quedó; un fallo de WhatsApp no la deshace
+                log.exception("No se pudo mandar la confirmación de %s", reserva.id)
         que_decir = (f"¡Listo! Tu reserva quedó confirmada para el {fecha_legible(inicio)}, "
                      f"{personas} personas, a nombre de {nombre.strip()}. Tienes "
                      f"{reglas.tolerancia_min} minutos de tolerancia; después la mesa se "
@@ -211,7 +242,7 @@ async def escalar_a_humano(
     ctx: Contexto, motivo: str, nombre: str = "", telefono: str = "",
     personas: int = 0, fecha: str = "", hora: str = "",
 ) -> dict:
-    telefono = normalizar_telefono(telefono or ctx.telefono)
+    telefono = _telefono_cliente(ctx, telefono)
     if not nombre.strip() or not telefono:
         return {"registrada": False,
                 "siguiente_paso": "Antes de pasar el caso, pide nombre y teléfono a 10 dígitos "
@@ -233,7 +264,6 @@ async def escalar_a_humano(
         canal=ctx.canal,
         motivo_escalada=motivo.strip(),
     ))
-    ctx.creadas.append(reserva.id)
     return {
         "registrada": True,
         "estado": ESCALADA,
@@ -281,7 +311,7 @@ def _sin_datos(nombre: str, telefono: str) -> dict | None:
 
 
 async def buscar_mis_reservas(ctx: Contexto, nombre: str, telefono: str = "") -> dict:
-    telefono = normalizar_telefono(telefono or ctx.telefono)
+    telefono = _telefono_cliente(ctx, telefono)
     if falta := _sin_datos(nombre, telefono):
         return falta
     reservas = await _reservas_del_cliente(ctx, nombre, telefono)
@@ -302,7 +332,7 @@ async def buscar_mis_reservas(ctx: Contexto, nombre: str, telefono: str = "") ->
 async def _reserva_verificada(
     ctx: Contexto, reserva_id: str, nombre: str, telefono: str
 ) -> tuple[Reserva | None, dict | None]:
-    telefono = normalizar_telefono(telefono or ctx.telefono)
+    telefono = _telefono_cliente(ctx, telefono)
     if falta := _sin_datos(nombre, telefono):
         return None, falta
     reserva = await ctx.almacen.reserva(reserva_id)
@@ -371,7 +401,10 @@ async def cambiar_reserva(
     if estado == PENDIENTE:
         cambios["motivo_escalada"] = (f"Cambio pedido por el cliente; antes: "
                                       f"{fecha_legible(actual)}, {reserva.personas} personas.")
-    await ctx.almacen.actualizar_reserva(reserva.id, cambios)
+    if not await ctx.almacen.mover_reserva_con_cupo(reserva.id, cambios):
+        # Otro cliente ganó el lugar entre la revisión y el guardado.
+        revision = await _revisar(ctx, inicio, personas, excluir=reserva.id)
+        return {"cambiada": False, **_respuesta_revision(revision)}
     if estado == CONFIRMADA:
         que_decir = (f"¡Listo! Cambié tu reserva al {fecha_legible(inicio)}, {personas} "
                      f"personas. Tienes {reglas.tolerancia_min} minutos de tolerancia.")

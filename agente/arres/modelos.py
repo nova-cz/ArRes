@@ -15,7 +15,9 @@ LLEGO = "llego"  # el equipo marca que el cliente ya está en su mesa
 NO_LLEGO = "no_llego"  # pasó la tolerancia y no llegó: la mesa se libera
 
 # Estas reservas ocupan lugar: así nunca se promete la misma mesa dos veces.
-ESTADOS_QUE_OCUPAN = (PENDIENTE, ESCALADA, CONFIRMADA, LLEGO)
+# Las escaladas no: son una petición, y si ocuparan, pedir "mesa para 200" cerraría el
+# restaurante hasta que alguien la revisara. Ocupan lugar cuando el equipo las aprueba.
+ESTADOS_QUE_OCUPAN = (PENDIENTE, CONFIRMADA, LLEGO)
 
 DIAS = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
 
@@ -38,6 +40,7 @@ class Reglas:
     minutos_alerta: int = 10  # el panel marca en rojo si nadie aprueba en este tiempo
     tolerancia_min: int = 15  # minutos de espera; después el equipo puede marcar "no llegó"
     max_faltas: int = 2  # con estas inasistencias, la reserva ya no se confirma sola
+    max_activas: int = 2  # reservas próximas por teléfono; si quiere más, lo ve el equipo
 
 
 @dataclass

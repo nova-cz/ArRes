@@ -49,12 +49,17 @@ export function useReservas(dias = 1) {
     return () => { supabase.removeChannel(canal); };
   }, [cargar, id, dias]);
 
-  async function cambiar(reservaId: string, estado: string) {
-    setReservas((rs) => rs.map((r) => (r.id === reservaId ? { ...r, estado } : r)));
-    await supabase.from("reservas").update({ estado }).eq("id", reservaId);
+  /** Guarda el cambio. Devuelve false si no se guardó (y regresa la lista a como está en la base). */
+  async function cambiar(reservaId: string, cambios: Partial<Pick<Reserva, "estado" | "aviso_fallido">>) {
+    setReservas((rs) => rs.map((r) => (r.id === reservaId ? { ...r, ...cambios } : r)));
+    // Con select: si los permisos bloquean el cambio no hay error, solo cero filas.
+    const { data, error } = await supabase.from("reservas").update(cambios).eq("id", reservaId).select("id");
+    const guardado = !error && !!data?.length;
+    if (!guardado) await cargar();
+    return guardado;
   }
 
-  return { reservas, cambiar };
+  return { reservas, cambiar, cargar };
 }
 
 export function useReglas() {

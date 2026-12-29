@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import logging
@@ -58,18 +59,33 @@ def _destino(telefono: str) -> str:
     return digitos
 
 
+ESPERAS = (1, 3)  # segundos antes del segundo y del tercer intento
+
+
 async def _enviar(phone_number_id: str, datos: dict) -> None:
+    """Reintenta solo cuando es seguro que el mensaje no salió (saturación o sin conexión):
+    si se reintentara tras un tiempo de espera agotado, el cliente podría recibirlo doble."""
     version = config.env("WHATSAPP_API_VERSION", "v23.0")
     url = f"https://graph.facebook.com/{version}/{phone_number_id}/messages"
     async with httpx.AsyncClient(timeout=15) as http:
-        respuesta = await http.post(
-            url,
-            json={"messaging_product": "whatsapp", **datos},
-            headers={"Authorization": f"Bearer {config.env('WHATSAPP_TOKEN')}"},
-        )
-    if respuesta.status_code >= 400:
-        log.error("WhatsApp respondió %s: %s", respuesta.status_code, respuesta.text)
-        respuesta.raise_for_status()
+        for espera in (*ESPERAS, None):
+            try:
+                respuesta = await http.post(
+                    url,
+                    json={"messaging_product": "whatsapp", **datos},
+                    headers={"Authorization": f"Bearer {config.env('WHATSAPP_TOKEN')}"},
+                )
+            except (httpx.ConnectError, httpx.ConnectTimeout):
+                if espera is None:
+                    raise
+            else:
+                if respuesta.status_code < 400:
+                    return
+                log.error("WhatsApp respondió %s: %s", respuesta.status_code, respuesta.text)
+                if espera is None or not (respuesta.status_code == 429
+                                          or respuesta.status_code >= 500):
+                    respuesta.raise_for_status()
+            await asyncio.sleep(espera)
 
 
 async def enviar_texto(phone_number_id: str, telefono: str, texto: str) -> None:

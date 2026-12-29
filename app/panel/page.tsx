@@ -11,14 +11,16 @@ const minutosDesde = (iso: string) => (Date.now() - new Date(iso).getTime()) / 6
 
 export default function Hoy() {
   const restaurante = useRestaurante();
-  const { reservas, cambiar } = useReservas(1);
+  const { reservas, cargar: recargarHoy } = useReservas(1);
   // Lo que espera al equipo puede ser de otro día: se buscan los próximos 30.
-  const { reservas: proximas, cambiar: cambiarProxima } = useReservas(30);
+  const { reservas: proximas, cambiar } = useReservas(30);
   const [reglas] = useReglas();
   const [buscar, setBuscar] = useState("");
   const [soloPendientes, setSoloPendientes] = useState(false);
   const [nueva, setNueva] = useState(false);
   const [notas, setNotas] = useState("");
+  const [estadoNotas, setEstadoNotas] = useState("Se guarda al salir del cuadro.");
+  const [error, setError] = useState("");
   const [, setTic] = useState(0);
 
   useEffect(() => {
@@ -31,16 +33,28 @@ export default function Hoy() {
   const esperan = (r: Reserva) => ["pendiente", "escalada"].includes(r.estado);
   const q = buscar.toLowerCase();
   const pendientes = proximas.filter(esperan);
-  // Próximas = todo lo que viene (hoy y después), sin canceladas ni rechazadas.
-  const vigentes = proximas.filter((r) => !["cancelada", "rechazada"].includes(r.estado));
+  // Próximas = todo lo que viene (hoy y después), sin canceladas ni rechazadas. Una rechazada
+  // sigue a la vista mientras el cliente no lo sepa.
+  const vigentes = proximas.filter((r) => r.estado !== "cancelada" && (r.estado !== "rechazada" || r.aviso_fallido));
   const base = soloPendientes ? pendientes : vigentes;
   const lista = base.filter((r) => !q || r.nombre.toLowerCase().includes(q) || r.telefono.includes(q));
   // Confirmadas: las de hoy. Por confirmar y escaladas: todas las que vienen (igual que el calendario).
   const de = (e: string) => (e === "confirmada" ? reservas : proximas).filter((r) => r.estado === e);
   const porAprobar = pendientes.length;
-  const actualizar = (id: string, estado: string) => { cambiar(id, estado); cambiarProxima(id, estado); };
+  const actualizar = async (id: string, cambios: Parameters<typeof cambiar>[1]) => {
+    setError("");
+    if (!(await cambiar(id, cambios))) setError("No se guardó el cambio. Revisa tu conexión e intenta de nuevo.");
+    recargarHoy();
+  };
+
+  async function guardarNotas() {
+    setEstadoNotas("Guardando…");
+    const { data, error } = await supabase.from("restaurantes").update({ notas_equipo: notas }).eq("id", restaurante.id).select("id");
+    setEstadoNotas(error || !data?.length ? "No se guardaron. Intenta de nuevo." : "Guardado.");
+  }
 
   const alerta = (r: Reserva) => {
+    if (r.aviso_fallido) return "No se le avisó: llámale";
     if (!reglas) return "";
     if (esperan(r) && minutosDesde(r.creado_en) > reglas.minutos_alerta) return "Sin respuesta";
     if (r.estado === "confirmada" && r.inicio && minutosDesde(r.inicio) > reglas.tolerancia_min) return "¿Llegó?";
@@ -105,6 +119,7 @@ export default function Hoy() {
       <div className="grid gap-4 lg:grid-cols-[1.6fr_1fr]">
         <Tarjeta className="overflow-x-auto bg-white/85">
           <h2 className="mb-3 text-lg font-bold">{soloPendientes ? "Esperan a tu equipo" : "Próximas reservas"}</h2>
+          {error && <p role="alert" className="mb-3 rounded-xl bg-rojo/10 px-4 py-2 text-sm font-semibold text-rojo">{error}</p>}
           <table className="w-full min-w-[640px] text-sm">
             <thead className="text-left text-ink/45">
               <tr><th className="py-2 font-medium">Hora</th><th className="font-medium">Nombre</th><th className="font-medium">Pers.</th><th className="font-medium">Estado</th><th /></tr>
@@ -131,10 +146,11 @@ export default function Hoy() {
                       {aviso && <span className="mt-1 flex items-center gap-1 text-xs text-rojo"><Warning size={12} />{aviso}</span>}
                     </td>
                     <td className="space-x-1 whitespace-nowrap text-right">
-                      {esperan(r) && <><Accion onClick={() => actualizar(r.id, "confirmada")} principal>Aprobar</Accion>
-                        <Accion onClick={() => actualizar(r.id, "rechazada")}>Rechazar</Accion></>}
-                      {r.estado === "confirmada" && <><Accion onClick={() => actualizar(r.id, "llego")} principal>Llegó</Accion>
-                        <Accion onClick={() => actualizar(r.id, "no_llego")}>No llegó</Accion></>}
+                      {r.aviso_fallido && <Accion onClick={() => actualizar(r.id, { aviso_fallido: false })}>Ya le avisé</Accion>}
+                      {esperan(r) && <><Accion onClick={() => actualizar(r.id, { estado: "confirmada" })} principal>Aprobar</Accion>
+                        <Accion onClick={() => actualizar(r.id, { estado: "rechazada" })}>Rechazar</Accion></>}
+                      {r.estado === "confirmada" && <><Accion onClick={() => actualizar(r.id, { estado: "llego" })} principal>Llegó</Accion>
+                        <Accion onClick={() => actualizar(r.id, { estado: "no_llego" })}>No llegó</Accion></>}
                     </td>
                   </tr>
                 );
@@ -147,10 +163,10 @@ export default function Hoy() {
         <Tarjeta className="bg-[#FBF1C4]/90">
           <h2 className="mb-3 text-lg font-bold">Notas del equipo</h2>
           <textarea value={notas} onChange={(e) => setNotas(e.target.value)} rows={8}
-            onBlur={() => supabase.from("restaurantes").update({ notas_equipo: notas }).eq("id", restaurante.id)}
+            onBlur={guardarNotas}
             placeholder={"Ej. Terraza cerrada si llueve.\nMesa 6 reservada para cumpleaños."}
             className="w-full resize-none bg-transparent leading-relaxed outline-none placeholder:text-ink/35" />
-          <p className="text-xs text-ink/45">Se guarda al salir del cuadro.</p>
+          <p aria-live="polite" className="text-xs text-ink/45">{estadoNotas}</p>
         </Tarjeta>
       </div>
     </div>
