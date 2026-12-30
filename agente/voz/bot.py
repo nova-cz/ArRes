@@ -18,7 +18,7 @@ from pathlib import Path
 import httpx
 from loguru import logger
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # para importar `arres`
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # para importar `arres` y `voz`
 
 from pipecat.adapters.llm.schemas.function_schema import FunctionSchema  # noqa: E402
 from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema  # noqa: E402
@@ -59,6 +59,7 @@ from pipecat.workers.runner import WorkerRunner  # noqa: E402
 from arres import config, herramientas, prompt, prueba  # noqa: E402
 from arres.herramientas import Contexto  # noqa: E402
 from arres.textos import normalizar_telefono  # noqa: E402
+from voz.limites import Limites  # noqa: E402
 
 DESPEDIDA = "Con gusto. Gracias por llamar a {nombre}, ¡que tengas excelente día!"
 
@@ -182,6 +183,7 @@ async def run_bot(
         context,
         user_params=LLMUserAggregatorParams(
             vad_analyzer=SileroVADAnalyzer(),
+            user_idle_timeout=float(config.env("SILENCIO_MAX", "12")),
             user_turn_strategies=UserTurnStrategies(
                 stop=[TurnAnalyzerUserTurnStopStrategy(turn_analyzer=detector)]
             ),
@@ -204,6 +206,16 @@ async def run_bot(
     worker = PipelineWorker(pipeline, params=params)
     runner = WorkerRunner(handle_sigint=runner_args.handle_sigint)
     await runner.add_workers(worker)
+
+    limites = Limites(worker, ctx.restaurante.nombre, float(config.env("LLAMADA_MAX_MIN", "10")))
+
+    @user_aggregator.event_handler("on_user_turn_idle")
+    async def on_user_turn_idle(aggregator):
+        await limites.silencio()
+
+    @user_aggregator.event_handler("on_user_turn_started")
+    async def on_user_turn_started(aggregator, strategy):
+        limites.hablo()
 
     # Gemini gratis a veces responde 503 (saturado) o 429 (límite por minuto). En vez de
     # quedarse callado, se reintenta y, si sigue fallando, se le avisa al cliente.
@@ -233,6 +245,7 @@ async def run_bot(
     async def on_client_connected(transport, client):
         # El saludo entra solo al historial al decirse (no se agrega a mano: quedaba doble).
         await worker.queue_frames([TTSSpeakFrame(saludo)])
+        limites.empezar()
 
     @transport.event_handler("on_client_disconnected")
     async def on_client_disconnected(transport, client):
@@ -242,6 +255,7 @@ async def run_bot(
     try:
         await runner.run()
     finally:
+        limites.terminar()
         await guardar_transcripcion(ctx, context)
 
 

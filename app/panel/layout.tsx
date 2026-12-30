@@ -2,12 +2,13 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { House, CalendarBlank, Phone, Users, Robot, ChartBar, ListChecks, Gear, SignOut } from "@phosphor-icons/react";
+import { House, Armchair, CalendarBlank, Phone, Users, Robot, ChartBar, ListChecks, Gear, SignOut } from "@phosphor-icons/react";
 import { supabase } from "@/lib/supabase";
 import { RestauranteCtx, type Restaurante } from "@/lib/panel";
 
 const menu = [
   { href: "/panel", label: "Hoy", Icono: House },
+  { href: "/panel/mesas", label: "Mesas", Icono: Armchair },
   { href: "/panel/calendario", label: "Calendario", Icono: CalendarBlank },
   { href: "/panel/llamadas", label: "Llamadas", Icono: Phone },
   { href: "/panel/clientes", label: "Clientes", Icono: Users },

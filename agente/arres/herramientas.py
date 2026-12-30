@@ -75,7 +75,8 @@ async def _revisar(
     reglas = await ctx.almacen.reglas(ctx.restaurante.id)
     # Al cambiar una reserva, su propio lugar no cuenta como ocupado.
     reservas = [r for r in await _reservas_semana(ctx, inicio) if r.id != excluir]
-    return disponibilidad.revisar(reglas, reservas, inicio, personas, ctx.ahora())
+    mesas = await ctx.almacen.mesas(ctx.restaurante.id)
+    return disponibilidad.revisar(reglas, reservas, inicio, personas, ctx.ahora(), mesas)
 
 
 def _respuesta_revision(revision: disponibilidad.Revision) -> dict[str, Any]:
@@ -118,6 +119,7 @@ async def buscar_horarios(
         return {"motivo": "grupo_grande",
                 "mensaje": f"Grupos de más de {reglas.max_personas} los revisa el equipo.",
                 "siguiente_paso": "Usa escalar_a_humano con los datos del grupo."}
+    mesas = await ctx.almacen.mesas(ctx.restaurante.id)
     ahora = ctx.ahora()
     if fecha:
         inicio = _leer_momento(ctx, fecha, desde_hora or "00:00")
@@ -127,7 +129,7 @@ async def buscar_horarios(
     dia = inicio.date()
     for intento in range(8):
         libres = [h for h in disponibilidad.horarios_libres(
-            reglas, reservas, dia, ctx.tz, personas, ahora) if h >= inicio]
+            reglas, reservas, dia, ctx.tz, personas, ahora, mesas) if h >= inicio]
         if libres:
             datos = {
                 "dia": dia_legible(libres[0]),

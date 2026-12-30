@@ -1,6 +1,6 @@
 "use client";
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
-import { supabase, rangoDia, type Reglas, type Reserva } from "@/lib/supabase";
+import { supabase, rangoDia, type Mesa, type Reglas, type Reserva } from "@/lib/supabase";
 
 export type Restaurante = { id: string; nombre: string };
 export const RestauranteCtx = createContext<Restaurante | null>(null);
@@ -50,16 +50,56 @@ export function useReservas(dias = 1) {
   }, [cargar, id, dias]);
 
   /** Guarda el cambio. Devuelve false si no se guardó (y regresa la lista a como está en la base). */
-  async function cambiar(reservaId: string, cambios: Partial<Pick<Reserva, "estado" | "aviso_fallido">>) {
+  async function cambiar(reservaId: string, cambios: Partial<Pick<Reserva, "estado" | "aviso_fallido" | "recursos">>) {
     setReservas((rs) => rs.map((r) => (r.id === reservaId ? { ...r, ...cambios } : r)));
     // Con select: si los permisos bloquean el cambio no hay error, solo cero filas.
-    const { data, error } = await supabase.from("reservas").update(cambios).eq("id", reservaId).select("id");
-    const guardado = !error && !!data?.length;
-    if (!guardado) await cargar();
-    return guardado;
+    const { data, error } = await supabase.from("reservas").update(cambios).eq("id", reservaId).select("*");
+    const guardada = error ? null : data?.[0];
+    if (!guardada) await cargar();
+    // La base puede haberle dado mesa al aprobarla: se muestra lo que quedó guardado.
+    else setReservas((rs) => rs.map((r) => (r.id === reservaId ? { ...r, ...guardada } : r)));
+    return !!guardada;
   }
 
   return { reservas, cambiar, cargar };
+}
+
+/** Mesas del restaurante, en vivo: lo que toca una persona lo ven las demás. null = cargando. */
+export function useMesas() {
+  const { id } = useRestaurante();
+  const clave = `mesas-${id}`;
+  const [mesas, setMesas] = useState<Mesa[] | null>(() => (cache.get(clave) as Mesa[]) ?? null);
+  const [fallo, setFallo] = useState(false);
+
+  const cargar = useCallback(async () => {
+    const { data, error } = await supabase.from("recursos").select("*").eq("restaurante_id", id)
+      .order("orden").order("nombre");
+    setFallo(!!error);
+    if (error) return;
+    cache.set(clave, data);
+    setMesas(data);
+  }, [id, clave]);
+
+  useEffect(() => {
+    cargar();
+    const canal = supabase.channel("mesas")
+      .on("postgres_changes", { event: "*", schema: "public", table: "recursos",
+        filter: `restaurante_id=eq.${id}` }, cargar)
+      .subscribe();
+    return () => { supabase.removeChannel(canal); };
+  }, [cargar, id]);
+
+  /** Muestra el cambio al instante, lo guarda y vuelve a leer. Devuelve false si no se guardó. */
+  async function guardar(mesaId: string, cambios: Partial<Mesa>, liberar = false) {
+    setMesas((ms) => ms && ms.map((m) => (m.id === mesaId ? { ...m, ...cambios } : m)));
+    const { data, error } = liberar
+      ? await supabase.rpc("liberar_recurso", { p_recurso: mesaId })
+      : await supabase.from("recursos").update(cambios).eq("id", mesaId).select("id");
+    await cargar();
+    return !error && (liberar || !!data?.length);
+  }
+
+  return { mesas, fallo, cargar, guardar };
 }
 
 export function useReglas() {

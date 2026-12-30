@@ -1,8 +1,9 @@
 "use client";
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { Bell, BowlFood, Hamburger, Cake, ForkKnife, MagnifyingGlass, Phone, Warning } from "@phosphor-icons/react";
 import { supabase, hora, dia, type Reserva } from "@/lib/supabase";
-import { Accion, ESTADOS, Tarjeta, useReglas, useReservas, useRestaurante } from "@/lib/panel";
+import { Accion, ESTADOS, Tarjeta, useMesas, useReglas, useReservas, useRestaurante } from "@/lib/panel";
 import NuevaReserva from "@/components/panel/NuevaReserva";
 import ProbarAgente from "@/components/panel/ProbarAgente";
 import Numero from "@/components/panel/Numero";
@@ -15,6 +16,7 @@ export default function Hoy() {
   // Lo que espera al equipo puede ser de otro día: se buscan los próximos 30.
   const { reservas: proximas, cambiar } = useReservas(30);
   const [reglas] = useReglas();
+  const { mesas } = useMesas();
   const [buscar, setBuscar] = useState("");
   const [soloPendientes, setSoloPendientes] = useState(false);
   const [nueva, setNueva] = useState(false);
@@ -60,6 +62,11 @@ export default function Hoy() {
     if (r.estado === "confirmada" && r.inicio && minutosDesde(r.inicio) > reglas.tolerancia_min) return "¿Llegó?";
     return "";
   };
+
+  const mesaDe = (r: Reserva) =>
+    mesas?.filter((m) => r.recursos?.includes(m.id)).map((m) => m.nombre).join(" + ");
+  const sinMesa = (r: Reserva) =>
+    !!mesas?.length && !!r.inicio && ["pendiente", "confirmada"].includes(r.estado) && !mesaDe(r);
 
   const tarjetas = [
     { t: "Confirmadas hoy", e: "confirmada", bg: "bg-[#E3EFDF]/90", Icono: BowlFood },
@@ -120,7 +127,7 @@ export default function Hoy() {
         <Tarjeta className="overflow-x-auto bg-white/85">
           <h2 className="mb-3 text-lg font-bold">{soloPendientes ? "Esperan a tu equipo" : "Próximas reservas"}</h2>
           {error && <p role="alert" className="mb-3 rounded-xl bg-rojo/10 px-4 py-2 text-sm font-semibold text-rojo">{error}</p>}
-          <table className="w-full min-w-[640px] text-sm">
+          <table className="w-full min-w-[540px] text-sm">
             <thead className="text-left text-ink/45">
               <tr><th className="py-2 font-medium">Hora</th><th className="font-medium">Nombre</th><th className="font-medium">Pers.</th><th className="font-medium">Estado</th><th /></tr>
             </thead>
@@ -140,7 +147,11 @@ export default function Hoy() {
                       <a href={`tel:${r.telefono}`} className="flex items-center gap-1 text-xs text-ink/55 hover:text-rojo"><Phone size={12} />{r.telefono}</a>
                       {detalle && <span className="block max-w-[240px] text-xs text-ink/55">{detalle}</span>}
                     </td>
-                    <td>{r.personas}</td>
+                    <td>
+                      {r.personas}
+                      <span className="block text-xs text-ink/55">{mesaDe(r)}</span>
+                      {sinMesa(r) && <Link href="/panel/mesas" className="block text-xs font-semibold text-rojo underline">Sin mesa</Link>}
+                    </td>
                     <td className={`font-semibold ${color}`}>
                       {etiqueta}
                       {aviso && <span className="mt-1 flex items-center gap-1 text-xs text-rojo"><Warning size={12} />{aviso}</span>}

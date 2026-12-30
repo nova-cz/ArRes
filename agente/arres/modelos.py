@@ -30,7 +30,7 @@ class Reglas:
     horario: dict[int, list[tuple[str, str]]]
     duracion_min: int = 90  # cuánto dura una mesa ocupada
     intervalo_min: int = 30  # cada cuánto se ofrecen horarios (13:00, 13:30...)
-    cupo_personas: int = 60  # personas que pueden tener reserva al mismo tiempo
+    cupo_personas: int = 60  # personas con reserva al mismo tiempo (solo si no hay mesas)
     max_personas: int = 8  # más que esto es "grupo grande": lo decide una persona
     anticipacion_min: int = 60  # minutos mínimos entre ahora y la reserva
     dias_max_adelanto: int = 30
@@ -82,4 +82,19 @@ class Reserva:
     motivo_escalada: str = ""
     id: str = ""
     creado_en: datetime | None = None
+    recursos: list[str] = field(default_factory=list)  # mesas apartadas; vacío = sin mesa
     extra: dict = field(default_factory=dict)
+
+
+@dataclass
+class Recurso:
+    """Lo que se aparta a cierta hora: hoy una mesa; en otro giro, un sillón o un barbero."""
+
+    id: str
+    nombre: str
+    capacidad: int = 4
+    zona: str = ""
+    se_une: bool = True  # se puede juntar con otra de su misma zona
+    para_agente: bool = True  # False = ArRES no la aparta (para quien llega sin reserva)
+    orden: int = 0
+    ocupado_desde: datetime | None = None  # vacío = nadie sentado

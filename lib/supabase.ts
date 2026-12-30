@@ -12,8 +12,15 @@ export const TZ = "America/Mexico_City";
 
 export type Reserva = {
   id: string; nombre: string; telefono: string; personas: number;
-  inicio: string | null; estado: string; canal: string;
+  inicio: string | null; fin: string | null; estado: string; canal: string;
   notas: string; motivo_escalada: string; creado_en: string; aviso_fallido: boolean;
+  recursos: string[]; // mesas apartadas; vacío = sin mesa
+};
+
+/** Una mesa (en la base se llama "recurso": sirve igual para un sillón o un barbero). */
+export type Mesa = {
+  id: string; restaurante_id: string; nombre: string; capacidad: number; zona: string;
+  se_une: boolean; para_agente: boolean; orden: number; ocupado_desde: string | null;
 };
 
 export type Reglas = {

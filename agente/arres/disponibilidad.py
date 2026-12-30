@@ -9,11 +9,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
+from itertools import combinations
 from zoneinfo import ZoneInfo
 
-from .modelos import ESTADOS_QUE_OCUPAN, Reglas, Reserva
+from .modelos import ESTADOS_QUE_OCUPAN, Recurso, Reglas, Reserva
 
 MAX_ALTERNATIVAS = 3
+# A una mesa que ya cumplió su tiempo y sigue ocupada se le dan estos minutos para vaciarse.
+MARGEN_SALIDA = timedelta(minutes=15)
 
 
 @dataclass
@@ -67,8 +70,38 @@ def ocupacion_maxima(reservas: list[Reserva], inicio: datetime, fin: datetime) -
     )
 
 
+def acomodar(mesas: list[Recurso], personas: int) -> list[str] | None:
+    """La mesa más chica donde quepan o, si ninguna alcanza, dos juntas de la misma zona."""
+    solas = [(m,) for m in mesas if m.capacidad >= personas]
+    juntas = [(a, b) for a, b in combinations(sorted(mesas, key=lambda m: (m.orden, m.id)), 2)
+              if a.zona == b.zona and a.se_une and b.se_une
+              and a.capacidad + b.capacidad >= personas]
+    opciones = solas or juntas
+    if not opciones:
+        return None
+    mejor = min(opciones, key=lambda o: (sum(m.capacidad for m in o), sum(m.orden for m in o),
+                                         o[0].nombre))
+    return [m.id for m in mejor]
+
+
+def elegir_mesas(
+    mesas: list[Recurso], reservas: list[Reserva], reglas: Reglas,
+    inicio: datetime, fin: datetime, personas: int, ahora: datetime,
+) -> list[str] | None:
+    """Mesas para esa hora, o None si no hay (igual que elegir_recursos en la base)."""
+    tomadas = {m for r in reservas if r.estado in ESTADOS_QUE_OCUPAN and r.inicio < fin
+               and r.fin > inicio for m in r.recursos}
+    duracion = timedelta(minutes=reglas.duracion_min)
+    return acomodar([
+        m for m in mesas if m.para_agente and m.id not in tomadas
+        and (not m.ocupado_desde
+             or inicio >= max(m.ocupado_desde + duracion, ahora + MARGEN_SALIDA))
+    ], personas)
+
+
 def _revisar_sin_alternativas(
-    reglas: Reglas, reservas: list[Reserva], inicio: datetime, personas: int, ahora: datetime
+    reglas: Reglas, reservas: list[Reserva], inicio: datetime, personas: int, ahora: datetime,
+    mesas: list[Recurso] = (),
 ) -> Revision:
     tz = inicio.tzinfo
     if personas < 1:
@@ -79,6 +112,9 @@ def _revisar_sin_alternativas(
             "grupo_grande",
             f"Grupos de más de {reglas.max_personas} personas los revisa el equipo en persona.",
         )
+    if mesas and not acomodar([m for m in mesas if m.para_agente], personas):
+        return Revision(False, "grupo_grande", "Para ese número de personas el equipo tiene que "
+                                               "acomodar las mesas.")
     if inicio < ahora + timedelta(minutes=reglas.anticipacion_min):
         return Revision(
             False,
@@ -104,19 +140,23 @@ def _revisar_sin_alternativas(
             False, "fuera_de_horario", "A esa hora no se reciben reservas (fuera de horario)."
         )
     fin = inicio + timedelta(minutes=reglas.duracion_min)
-    ocupadas = ocupacion_maxima(reservas, inicio, fin)
-    if ocupadas + personas > reglas.cupo_personas:
+    if mesas:
+        hay = elegir_mesas(mesas, reservas, reglas, inicio, fin, personas, ahora)
+    else:
+        hay = ocupacion_maxima(reservas, inicio, fin) + personas <= reglas.cupo_personas
+    if not hay:
         return Revision(False, "sin_cupo", "A esa hora ya no hay lugar.")
     return Revision(True, "ok", "Hay lugar.")
 
 
 def horarios_libres(
-    reglas: Reglas, reservas: list[Reserva], dia: date, tz, personas: int, ahora: datetime
+    reglas: Reglas, reservas: list[Reserva], dia: date, tz, personas: int, ahora: datetime,
+    mesas: list[Recurso] = (),
 ) -> list[datetime]:
     """Horas de llegada con lugar para `personas` ese día."""
     return [
         h for h in horarios_del_dia(reglas, dia, tz)
-        if _revisar_sin_alternativas(reglas, reservas, h, personas, ahora).disponible
+        if _revisar_sin_alternativas(reglas, reservas, h, personas, ahora, mesas).disponible
     ]
 
 
@@ -126,9 +166,10 @@ def revisar(
     inicio: datetime,
     personas: int,
     ahora: datetime,
+    mesas: list[Recurso] = (),
 ) -> Revision:
     """¿Hay lugar para `personas` a la hora `inicio`? Si no, propone hasta 3 horarios cercanos."""
-    revision = _revisar_sin_alternativas(reglas, reservas, inicio, personas, ahora)
+    revision = _revisar_sin_alternativas(reglas, reservas, inicio, personas, ahora, mesas)
     if revision.disponible or revision.motivo in ("personas_invalidas", "grupo_grande"):
         return revision
 
@@ -141,7 +182,9 @@ def revisar(
         for horario in candidatos:
             if horario == inicio:
                 continue
-            if _revisar_sin_alternativas(reglas, reservas, horario, personas, ahora).disponible:
+            if _revisar_sin_alternativas(
+                reglas, reservas, horario, personas, ahora, mesas
+            ).disponible:
                 revision.alternativas.append(horario)
                 if len(revision.alternativas) == MAX_ALTERNATIVAS:
                     break

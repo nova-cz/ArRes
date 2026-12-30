@@ -18,7 +18,7 @@ Cliente ◄── WhatsApp "✅ confirmada" ◄── /eventos/reserva ◄──
 
 | Archivo | Qué hace |
 |---|---|
-| `arres/disponibilidad.py` | Calcula si hay lugar (horario, cupo, grupos grandes, anticipación) y propone 3 alternativas. Sin IA. |
+| `arres/disponibilidad.py` | Calcula si hay lugar (horario, mesas o cupo, grupos grandes, anticipación) y propone 3 alternativas. Sin IA. |
 | `arres/herramientas.py` | Las acciones del agente: `ver_disponibilidad`, `crear_reserva`, `escalar_a_humano`. |
 | `arres/prompt.py` | Instrucciones del agente (tono, reglas, calendario de la semana). |
 | `arres/cerebro.py` | Agente de texto para WhatsApp (Gemini u OpenAI). |
@@ -26,6 +26,7 @@ Cliente ◄── WhatsApp "✅ confirmada" ◄── /eventos/reserva ◄──
 | `arres/notificaciones.py` | Manda la confirmación o el rechazo por WhatsApp. |
 | `arres/almacen.py` | Lee y escribe en Supabase (o en memoria para probar). |
 | `voz/bot.py` | Agente de voz: Deepgram (oído y voz) + Gemini/OpenAI (cerebro). Cartesia opcional. |
+| `voz/limites.py` | Cuelga si nadie contesta (`SILENCIO_MAX`) o al llegar al tope de minutos (`LLAMADA_MAX_MIN`). |
 | `supabase/esquema.sql` | Tablas, seguridad y restaurante demo. **Es el contrato con el panel web.** |
 
 ## 1. Probar en tu compu (sin pagar nada)
@@ -77,7 +78,7 @@ pytest
 
 1. Crea un proyecto en https://supabase.com (gratis).
 2. **SQL Editor** → pega todo `supabase/esquema.sql` → **Run**. Si tu base ya existía, corre
-   solo las migraciones que te falten; sin la `migracion_06` el agente no puede reservar.
+   solo las migraciones que te falten; sin la `migracion_06` y la `migracion_07` el agente no puede reservar.
 3. **Project Settings → API**: copia `URL` y `service_role key` a `SUPABASE_URL` y
    `SUPABASE_SERVICE_ROLE_KEY` en `.env`.
 
@@ -102,6 +103,13 @@ nunca en el panel web ni en GitHub.
   `creado_en`, márcala en rojo.
 - **Reglas editables:** tabla `reglas` (horario, cupo, máximo por grupo, anticipación,
   `auto_aprobar_hasta`). El agente las lee en cada conversación.
+- **Mesas:** tabla `recursos` (nombre, lugares, zona). Con mesas dadas de alta, cada reserva
+  aparta la más chica donde quepa el grupo, o dos juntas de la misma zona, y `cupo_personas`
+  ya no cuenta. Las que tienen `para_agente` apagado son para quien llega sin reserva.
+  `reservas.recursos` vacío = nadie la pudo acomodar: el panel la marca "Sin mesa".
+- **Mesa ocupada:** `recursos.ocupado_desde`. Marcar `llego` la ocupa sola; el botón Liberar
+  (`liberar_recurso`) la vacía y termina esa reserva. Si a alguien se le olvida liberarla, solo
+  estorba para "ahora mismo", no para reservas de más tarde.
 - **Aviso fallido:** si `aviso_fallido` es verdadero, WhatsApp no pudo avisarle al cliente
   después de aprobar o rechazar: el equipo tiene que llamarle.
 - **Historial:** tabla `mensajes` (WhatsApp y transcripción de llamadas).
@@ -142,8 +150,7 @@ y `python voz/bot.py -t twilio`. **No actives `MODO_PRUEBA` en el servidor públ
 ## Pendiente
 
 - Recordatorio por WhatsApp el día de la reserva.
-- El cupo se cuenta en personas, no en mesas: dos personas en una mesa de cuatro dejan
-  "libres" dos lugares que no se pueden vender. Falta dar de alta las mesas.
+- Liberar sola la mesa cuando pasa la tolerancia: hoy el panel avisa y el equipo toca "No llegó".
 - Límite por cliente (`reglas.max_activas`): en llamadas, quien marca varias veces y dicta
   teléfonos distintos lo puede saltar. Falta guardar el número desde el que llaman.
 - Medir latencia y costo real por minuto en los pilotos.

@@ -13,8 +13,8 @@ from typing import Protocol
 
 import httpx
 
-from .disponibilidad import ocupacion_maxima
-from .modelos import NO_LLEGO, Conocimiento, Reglas, Reserva, Restaurante
+from .disponibilidad import elegir_mesas, ocupacion_maxima
+from .modelos import NO_LLEGO, Conocimiento, Recurso, Reglas, Reserva, Restaurante
 
 
 class Almacen(Protocol):
@@ -24,13 +24,14 @@ class Almacen(Protocol):
     async def restaurante_por_defecto(self) -> Restaurante | None: ...
     async def reglas(self, restaurante_id: str) -> Reglas: ...
     async def conocimiento(self, restaurante_id: str) -> Conocimiento: ...
+    async def mesas(self, restaurante_id: str) -> list[Recurso]: ...
     async def reservas_entre(
         self, restaurante_id: str, desde: datetime, hasta: datetime
     ) -> list[Reserva]: ...
     async def reserva(self, reserva_id: str) -> Reserva | None: ...
     async def crear_reserva(self, reserva: Reserva) -> Reserva: ...
     async def crear_reserva_con_cupo(self, reserva: Reserva) -> Reserva | None:
-        """Revisa el cupo y guarda en un solo paso. None = ya no hay lugar."""
+        """Aparta mesa (o cupo) y guarda en un solo paso. None = ya no hay lugar."""
         ...
     async def cambiar_estado(self, reserva_id: str, estado: str) -> Reserva | None: ...
     async def marcar_notificada(self, reserva_id: str) -> None: ...
@@ -77,6 +78,7 @@ class AlmacenMemoria:
         self.reservas: dict[str, Reserva] = {}
         self._mensajes: list[dict] = []
         self._conocimiento: dict[str, Conocimiento] = {}
+        self._mesas: dict[str, list[Recurso]] = {}
 
     @classmethod
     def con_demo(cls) -> AlmacenMemoria:
@@ -122,6 +124,9 @@ class AlmacenMemoria:
     async def conocimiento(self, restaurante_id):
         return self._conocimiento.get(restaurante_id, Conocimiento())
 
+    async def mesas(self, restaurante_id):
+        return self._mesas.get(restaurante_id, [])
+
     async def reservas_entre(self, restaurante_id, desde, hasta):
         return sorted(
             (r for r in self.reservas.values()
@@ -139,16 +144,23 @@ class AlmacenMemoria:
         self.reservas[reserva.id] = reserva
         return reserva
 
-    def _cabe(self, restaurante_id, inicio, fin, personas, excluir=""):
+    def _apartar(self, restaurante_id, inicio, fin, personas, excluir="") -> list[str] | None:
+        """Mesas para esa hora ([] si el restaurante no usa mesas), o None si no hay lugar."""
         otras = [r for r in self.reservas.values()
                  if r.restaurante_id == restaurante_id and r.inicio and r.id != excluir]
-        cupo = self._reglas[restaurante_id].cupo_personas
-        return ocupacion_maxima(otras, inicio, fin) + personas <= cupo
+        reglas = self._reglas[restaurante_id]
+        if mesas := self._mesas.get(restaurante_id):
+            return elegir_mesas(mesas, otras, reglas, inicio, fin, personas, _ahora())
+        cabe = ocupacion_maxima(otras, inicio, fin) + personas <= reglas.cupo_personas
+        return [] if cabe else None
 
     async def crear_reserva_con_cupo(self, reserva):
         # Sin await entre revisar y guardar: nadie se mete en medio.
-        if not self._cabe(reserva.restaurante_id, reserva.inicio, reserva.fin, reserva.personas):
+        mesas = self._apartar(reserva.restaurante_id, reserva.inicio, reserva.fin,
+                              reserva.personas)
+        if mesas is None:
             return None
+        reserva.recursos = mesas
         return await self.crear_reserva(reserva)
 
     async def cambiar_estado(self, reserva_id, estado):
@@ -167,10 +179,11 @@ class AlmacenMemoria:
 
     async def mover_reserva_con_cupo(self, reserva_id, cambios):
         reserva = self.reservas.get(reserva_id)
-        if not reserva or not self._cabe(reserva.restaurante_id, cambios["inicio"],
-                                         cambios["fin"], cambios["personas"], reserva_id):
+        mesas = reserva and self._apartar(reserva.restaurante_id, cambios["inicio"],
+                                          cambios["fin"], cambios["personas"], reserva_id)
+        if mesas is None:
             return None
-        for campo, valor in cambios.items():
+        for campo, valor in {**cambios, "recursos": mesas}.items():
             setattr(reserva, campo, valor)
         return reserva
 
@@ -244,6 +257,7 @@ def _a_reserva(fila: dict) -> Reserva:
         notas=fila.get("notas") or "",
         motivo_escalada=fila.get("motivo_escalada") or "",
         creado_en=_fecha(fila.get("creado_en")),
+        recursos=fila.get("recursos") or [],
         extra={"notificado_en": fila.get("notificado_en"),
                "aviso_fallido": bool(fila.get("aviso_fallido"))},
     )
@@ -293,6 +307,19 @@ class AlmacenSupabase:
         if not fila:
             raise LookupError(f"El restaurante {restaurante_id} no tiene reglas configuradas")
         return _a_reglas(fila)
+
+    async def mesas(self, restaurante_id):
+        respuesta = await self._http.get("/recursos", params={
+            "restaurante_id": f"eq.{restaurante_id}", "order": "orden.asc"})
+        if respuesta.status_code == 404:
+            raise RuntimeError("Falta la tabla recursos en la base: corre "
+                               "supabase/migracion_07_mesas.sql")
+        respuesta.raise_for_status()
+        return [Recurso(
+            id=f["id"], nombre=f["nombre"], capacidad=f["capacidad"], zona=f["zona"],
+            se_une=f["se_une"], para_agente=f["para_agente"], orden=f["orden"],
+            ocupado_desde=_fecha(f["ocupado_desde"]),
+        ) for f in respuesta.json()]
 
     async def conocimiento(self, restaurante_id):
         donde = {"restaurante_id": f"eq.{restaurante_id}"}

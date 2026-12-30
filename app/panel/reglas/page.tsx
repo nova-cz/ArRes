@@ -5,7 +5,7 @@ import { useRestaurante } from "@/lib/panel";
 
 const DIAS = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"];
 const NUMEROS: [keyof Reglas, string, string][] = [
-  ["cupo_personas", "Cupo", "Personas con reserva al mismo tiempo"],
+  ["cupo_personas", "Cupo", "Personas con reserva al mismo tiempo. Si das de alta tus mesas, cuentan ellas"],
   ["max_personas", "Máximo por reserva", "Grupos más grandes pasan al equipo"],
   ["auto_aprobar_hasta", "Confirmar en la llamada hasta", "Personas; 0 = todo lo aprueba el equipo"],
   ["duracion_min", "Duración de la mesa", "Minutos"],
