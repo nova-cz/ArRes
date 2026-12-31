@@ -40,8 +40,12 @@ async def _responde(url: str, malas=(401, 403), **kwargs) -> str:
 
 async def _deepgram() -> str:
     llave = config.env("DEEPGRAM_API_KEY")
-    return await _responde("https://api.deepgram.com/v1/projects",
-                           headers={"Authorization": f"Token {llave}"}) if llave else FALTA
+    if not llave:
+        return FALTA
+    estado = await _responde("https://api.deepgram.com/v1/projects", malas=(401,),
+                             headers={"Authorization": f"Token {llave}"})
+    # Las llaves normales sirven para voz pero no pueden leer el proyecto: 403 también es buena.
+    return OK if estado == "respondió 403" else estado
 
 
 async def _ia() -> str:
