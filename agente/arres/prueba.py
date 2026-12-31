@@ -1,38 +1,14 @@
 """Llamada de prueba desde el panel: que conteste como el restaurante de quien prueba.
 
-El panel abre /probar?token=<sesión de Supabase>. Aquí se comprueba con Supabase quién es y
-a qué restaurante pertenece, y se deja una cookie firmada. Las llamadas del navegador que
-traigan esa cookie usan ese restaurante; sin ella, el de la demo.
+El panel abre /probar?token=<sesión de Supabase>. Aquí se comprueba con Supabase quién es y a
+qué restaurante pertenece.
 """
 
 from __future__ import annotations
 
-import hashlib
-import hmac
-import secrets
-from contextvars import ContextVar
-
 import httpx
 
 from . import config
-
-# Restaurante de la llamada de prueba en curso (lo lee voz/bot.py).
-restaurante_prueba: ContextVar[str] = ContextVar("restaurante_prueba", default="")
-
-COOKIE = "arres_prueba"
-_SECRETO = (config.env("EVENTOS_SECRETO") or secrets.token_hex(16)).encode()
-
-
-def firmar(restaurante_id: str) -> str:
-    firma = hmac.new(_SECRETO, restaurante_id.encode(), hashlib.sha256).hexdigest()
-    return f"{restaurante_id}.{firma}"
-
-
-def verificar(valor: str) -> str:
-    """Devuelve el restaurante si la cookie es auténtica; si no, vacío."""
-    restaurante_id, _, firma = (valor or "").partition(".")
-    esperado = hmac.new(_SECRETO, restaurante_id.encode(), hashlib.sha256).hexdigest()
-    return restaurante_id if restaurante_id and hmac.compare_digest(firma, esperado) else ""
 
 
 async def restaurante_de(token: str) -> str:

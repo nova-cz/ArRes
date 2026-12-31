@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="es-MX">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Habla con tu agente · ArRES</title>
+<style>
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #F6EEE1; color: #2A1512;
+         font: 17px/1.5 system-ui, sans-serif; text-align: center }
+  main { width: min(26rem, 88vw); background: #FFFAF1; border-radius: 28px; padding: 40px 28px; box-shadow: 0 12px 40px rgba(61,16,21,.12) }
+  b { font-size: 26px } b span { color: #C0161A }
+  h1 { margin: 20px 0 6px; font-size: 26px } p { margin: 0 0 8px }
+  #estado { min-height: 3em; margin: 20px 0; font-weight: 600 }
+  button { width: 100%; padding: 18px; border: 0; border-radius: 999px; background: #C0161A; color: #fff; font: 700 19px system-ui; cursor: pointer }
+  button.colgar { background: #2A1512 } button:disabled { opacity: .5 }
+  small { display: block; margin-top: 18px; color: #6d5a55 }
+</style>
+</head>
+<body>
+<main>
+  <b>Ar<span>RES</span></b>
+  <h1>Habla con tu agente</h1>
+  <p>Suena igual que por teléfono.</p>
+  <p id="estado" role="status">Toca Llamar y permite el micrófono.</p>
+  <button id="boton">Llamar</button>
+  <small>Las reservas que hagas aquí sí se guardan. Con audífonos se oye mejor.</small>
+</main>
+<script>
+// Habla con el servidor igual que Twilio: audio mu-law de 8 kHz en mensajes JSON.
+const estado = document.getElementById("estado"), boton = document.getElementById("boton");
+let llamada = null; // { socket, audio, microfono, sonando, siguiente, reloj }
+
+function aMulaw(muestra) {
+  let s = Math.max(-32635, Math.min(32635, Math.round(muestra * 32767)));
+  const signo = s < 0 ? 0x80 : 0;
+  s = Math.abs(s) + 132;
+  const exponente = Math.floor(Math.log2(s)) - 7;
+  return ~(signo | (exponente << 4) | ((s >> (exponente + 3)) & 15)) & 255;
+}
+function deMulaw(byte) {
+  const b = ~byte & 255, s = ((((b & 15) << 3) + 132) << ((b >> 4) & 7)) - 132;
+  return (b & 0x80 ? -s : s) / 32768;
+}
+
+// Baja el micrófono a 8 kHz promediando, y entrega 20 ms cada vez.
+const CAPTURA = `registerProcessor("captura", class extends AudioWorkletProcessor {
+  constructor() { super(); this.paso = sampleRate / 8000; this.suma = 0; this.n = 0; this.fase = 0; this.lote = []; }
+  process([[canal]]) {
+    for (const x of canal || []) {
+      this.suma += x; this.n++;
+      if (++this.fase >= this.paso) {
+        this.fase -= this.paso; this.lote.push(this.suma / this.n); this.suma = this.n = 0;
+        if (this.lote.length === 160) { this.port.postMessage(this.lote); this.lote = []; }
+      }
+    }
+    return true;
+  }
+});`;
+
+async function llamar() {
+  boton.disabled = true;
+  estado.textContent = "Conectando…";
+  let microfono, audio;
+  try {
+    microfono = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+    audio = new AudioContext();
+    await audio.audioWorklet.addModule(URL.createObjectURL(new Blob([CAPTURA], { type: "text/javascript" })));
+    const r = await fetch("/probar/pase", { method: "POST" });
+    const datos = await r.json();
+    if (!r.ok) throw new Error(datos.detail);
+    const socket = new WebSocket(datos.direccion);
+    llamada = { socket, audio, microfono, sonando: new Set(), siguiente: 0, reloj: 0 };
+    socket.onopen = () => {
+      const captura = new AudioWorkletNode(audio, "captura", { numberOfOutputs: 0 });
+      captura.port.onmessage = ({ data }) => socket.readyState === 1 && socket.send(JSON.stringify(
+        { event: "media", media: { payload: btoa(String.fromCharCode(...data.map(aMulaw))) } }));
+      audio.createMediaStreamSource(microfono).connect(captura);
+      const inicio = Date.now();
+      llamada.reloj = setInterval(() => {
+        const s = Math.floor((Date.now() - inicio) / 1000);
+        estado.textContent = `En llamada · ${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+      }, 500);
+      boton.textContent = "Colgar"; boton.className = "colgar"; boton.disabled = false;
+    };
+    socket.onmessage = ({ data }) => {
+      const m = JSON.parse(data);
+      if (m.event === "media") sonar(m.media.payload);
+      else if (m.event === "clear") callar(); // el cliente interrumpió al agente
+    };
+    socket.onclose = ({ code }) => terminar(code === 1000 || code === 1005 ? "Llamada terminada." : "Se cortó la llamada. Intenta de nuevo.");
+  } catch (error) {
+    microfono?.getTracks().forEach((t) => t.stop());
+    audio?.close();
+    boton.disabled = false;
+    estado.textContent = error.name === "NotAllowedError" ? "Permite el micrófono en tu navegador y vuelve a tocar Llamar."
+      : error.name === "NotFoundError" ? "No encontramos un micrófono." : error.message || "No se pudo conectar. Intenta de nuevo.";
+  }
+}
+
+function sonar(base64) {
+  const { audio, sonando } = llamada;
+  const muestras = Float32Array.from(atob(base64), (c) => deMulaw(c.charCodeAt(0)));
+  const trozo = audio.createBuffer(1, muestras.length, 8000);
+  trozo.copyToChannel(muestras, 0);
+  const fuente = new AudioBufferSourceNode(audio, { buffer: trozo });
+  fuente.connect(audio.destination);
+  llamada.siguiente = Math.max(llamada.siguiente, audio.currentTime + 0.05);
+  fuente.start(llamada.siguiente);
+  llamada.siguiente += trozo.duration;
+  sonando.add(fuente);
+  fuente.onended = () => sonando.delete(fuente);
+}
+function callar() {
+  llamada.sonando.forEach((f) => f.stop());
+  llamada.siguiente = 0;
+}
+function terminar(texto) {
+  const { audio, microfono, reloj, siguiente } = llamada;
+  clearInterval(reloj);
+  microfono.getTracks().forEach((t) => t.stop());
+  setTimeout(() => audio.close(), Math.max(0, siguiente - audio.currentTime) * 1000); // deja oír la despedida
+  llamada = null;
+  boton.textContent = "Llamar otra vez"; boton.className = ""; boton.disabled = false;
+  estado.textContent = texto;
+}
+boton.onclick = () => (llamada ? llamada.socket.close() : llamar());
+</script>
+</body>
+</html>

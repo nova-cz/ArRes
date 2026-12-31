@@ -3,9 +3,9 @@
 Oído: Deepgram · Cerebro: Gemini u OpenAI · Voz: Deepgram (gratis con su crédito) o Cartesia.
 Usa las mismas acciones y reglas que WhatsApp (paquete `arres`).
 
-Correr en local (desde la carpeta agente/):
-    python voz/bot.py                      → abre http://localhost:7860/client y habla
-    python voz/bot.py -t twilio -x TU_DOMINIO_NGROK   → contesta llamadas de Twilio
+Probar en local (desde la carpeta agente/):
+    python voz/bot.py      → abre http://localhost:7860 y habla
+Quién entra y con qué restaurante lo decide voz/servidor.py, que es lo que se publica.
 """
 
 from __future__ import annotations
@@ -15,7 +15,6 @@ import sys
 import time
 from pathlib import Path
 
-import httpx
 from loguru import logger
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # para importar `arres` y `voz`
@@ -40,25 +39,24 @@ from pipecat.processors.aggregators.llm_response_universal import (  # noqa: E40
     LLMContextAggregatorPair,
     LLMUserAggregatorParams,
 )
-from pipecat.runner.types import RunnerArguments  # noqa: E402
-from pipecat.runner.utils import create_transport  # noqa: E402
 from pipecat.services.cartesia.tts import CartesiaTTSService  # noqa: E402
 from pipecat.services.deepgram.stt import DeepgramSTTService  # noqa: E402
 from pipecat.services.deepgram.tts import DeepgramTTSService  # noqa: E402
 from pipecat.services.llm_service import FunctionCallParams  # noqa: E402
 from pipecat.services.openai.llm import OpenAILLMService  # noqa: E402
 from pipecat.transcriptions.language import Language  # noqa: E402
-from pipecat.transports.base_transport import BaseTransport, TransportParams  # noqa: E402
-from pipecat.transports.websocket.fastapi import FastAPIWebsocketParams  # noqa: E402
+from pipecat.transports.base_transport import BaseTransport  # noqa: E402
+from pipecat.turns.user_mute.function_call_user_mute_strategy import (  # noqa: E402
+    FunctionCallUserMuteStrategy,
+)
 from pipecat.turns.user_stop.turn_analyzer_user_turn_stop_strategy import (  # noqa: E402
     TurnAnalyzerUserTurnStopStrategy,
 )
 from pipecat.turns.user_turn_strategies import UserTurnStrategies  # noqa: E402
 from pipecat.workers.runner import WorkerRunner  # noqa: E402
 
-from arres import config, herramientas, prompt, prueba  # noqa: E402
+from arres import config, herramientas, prompt  # noqa: E402
 from arres.herramientas import Contexto  # noqa: E402
-from arres.textos import normalizar_telefono  # noqa: E402
 from voz.limites import Limites  # noqa: E402
 
 DESPEDIDA = "Con gusto. Gracias por llamar a {nombre}, ¡que tengas excelente día!"
@@ -68,20 +66,6 @@ DESPEDIDA = "Con gusto. Gracias por llamar a {nombre}, ¡que tengas excelente d�
 AVISO = "Soy {agente}, asistente virtual con inteligencia artificial; esta llamada se graba."
 SALUDO = ("Hola, gracias por llamar a {nombre}. Soy su asistente virtual con inteligencia "
           "artificial; esta llamada se graba para gestionar tu reserva. ¿En qué te ayudo?")
-
-async def numeros_twilio(call_sid: str | None) -> tuple[str, str]:
-    """Twilio no manda los números en el stream; se piden a su API. Devuelve (de, a)."""
-    sid, token = config.env("TWILIO_ACCOUNT_SID"), config.env("TWILIO_AUTH_TOKEN")
-    if not (call_sid and sid and token):
-        return "", ""
-    url = f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Calls/{call_sid}.json"
-    try:
-        async with httpx.AsyncClient(timeout=5, auth=(sid, token)) as http:
-            datos = (await http.get(url)).raise_for_status().json()
-        return datos.get("from", ""), datos.get("to", "")
-    except httpx.HTTPError as error:
-        logger.error(f"No se pudieron leer los números de la llamada: {error}")
-        return "", ""
 
 
 def servicio_llm(instrucciones: str):
@@ -121,9 +105,18 @@ def servicio_voz(voz: str = ""):
     )
 
 
-async def run_bot(
-    transport: BaseTransport, runner_args: RunnerArguments, ctx: Contexto, es_telefono: bool
-) -> None:
+_en_curso: set[asyncio.Task] = set()
+
+
+async def hasta_el_final(accion):
+    """Termina la acción aunque el cliente cuelgue: si ya dijo que sí, su reserva se guarda."""
+    tarea = asyncio.create_task(accion)
+    _en_curso.add(tarea)
+    tarea.add_done_callback(_en_curso.discard)
+    return await asyncio.shield(tarea)
+
+
+async def run_bot(transport: BaseTransport, ctx: Contexto) -> None:
     reglas = await ctx.almacen.reglas(ctx.restaurante.id)
     conocimiento = await ctx.almacen.conocimiento(ctx.restaurante.id)
     instrucciones = prompt.construir(ctx.restaurante, reglas, "llamada", ctx.ahora(), conocimiento)
@@ -142,8 +135,11 @@ async def run_bot(
     llm = servicio_llm(instrucciones)
 
     async def accion(params: FunctionCallParams) -> None:
-        resultado = await herramientas.ejecutar(ctx, params.function_name, dict(params.arguments))
-        logger.info(f"acción {params.function_name} {dict(params.arguments)} -> {resultado}")
+        resultado = await hasta_el_final(
+            herramientas.ejecutar(ctx, params.function_name, dict(params.arguments)))
+        # Los datos del cliente solo en modo detallado: los registros los ve más gente.
+        logger.info(f"acción {params.function_name}")
+        logger.debug(f"{dict(params.arguments)} -> {resultado}")
         await params.result_callback(resultado)
 
     async def colgar(params: FunctionCallParams) -> None:
@@ -184,6 +180,9 @@ async def run_bot(
         user_params=LLMUserAggregatorParams(
             vad_analyzer=SileroVADAnalyzer(),
             user_idle_timeout=float(config.env("SILENCIO_MAX", "12")),
+            # Pipecat cancela la acción si el cliente hace ruido. Mientras corre (menos de un
+            # segundo) no se le escucha: si no, la reserva se guardaba y nadie se lo decía.
+            user_mute_strategies=[FunctionCallUserMuteStrategy()],
             user_turn_strategies=UserTurnStrategies(
                 stop=[TurnAnalyzerUserTurnStopStrategy(turn_analyzer=detector)]
             ),
@@ -199,12 +198,11 @@ async def run_bot(
         transport.output(),
         assistant_aggregator,
     ])
-    params = PipelineParams(enable_metrics=True, enable_usage_metrics=True)
-    if es_telefono:  # la red telefónica usa audio de 8 kHz
-        params.audio_in_sample_rate = 8000
-        params.audio_out_sample_rate = 8000
+    # 8 kHz es el audio de la red telefónica; la prueba del panel usa el mismo.
+    params = PipelineParams(enable_metrics=True, enable_usage_metrics=True,
+                            audio_in_sample_rate=8000, audio_out_sample_rate=8000)
     worker = PipelineWorker(pipeline, params=params)
-    runner = WorkerRunner(handle_sigint=runner_args.handle_sigint)
+    runner = WorkerRunner(handle_sigint=False)
     await runner.add_workers(worker)
 
     limites = Limites(worker, ctx.restaurante.nombre, float(config.env("LLAMADA_MAX_MIN", "10")))
@@ -273,56 +271,7 @@ async def guardar_transcripcion(ctx: Contexto, context: LLMContext) -> None:
         logger.exception("No se pudo guardar la transcripción")
 
 
-async def bot(runner_args: RunnerArguments):
-    """Punto de entrada que llama el runner de Pipecat en cada llamada."""
-    transport = await create_transport(runner_args, {
-        "webrtc": lambda: TransportParams(audio_in_enabled=True, audio_out_enabled=True),
-        "twilio": lambda: FastAPIWebsocketParams(audio_in_enabled=True, audio_out_enabled=True),
-    })
-
-    almacen = config.almacen()
-    telefono, restaurante = "", None
-    call_data = getattr(runner_args, "call_data", None)
-    if call_data:  # llamada real por Twilio: el número marcado dice de qué restaurante es
-        de, a = await numeros_twilio(call_data.call_id)
-        telefono = normalizar_telefono(de)
-        restaurante = await almacen.restaurante_por_telefono_agente(a) if a else None
-    if not restaurante:  # navegador (prueba del panel) o número sin registrar
-        restaurante_id = prueba.restaurante_prueba.get() or config.env("RESTAURANTE_ID")
-        restaurante = (await almacen.restaurante(restaurante_id) if restaurante_id
-                       else await almacen.restaurante_por_defecto())
-
-    ctx = Contexto(almacen, restaurante, "llamada", telefono)
-    origen = telefono or ("número oculto" if call_data else "navegador")
-    logger.info(f"Llamada para {restaurante.nombre} desde {origen}")
-    await run_bot(transport, runner_args, ctx, es_telefono=call_data is not None)
-
-
-def registrar_rutas_de_prueba() -> None:
-    """/probar: el panel abre aquí la llamada de prueba con el restaurante de quien prueba."""
-    from fastapi import Request
-    from fastapi.responses import RedirectResponse
-    from pipecat.runner.run import app
-
-    @app.get("/probar")
-    async def probar(token: str = ""):
-        respuesta = RedirectResponse("/client/")
-        restaurante_id = await prueba.restaurante_de(token)
-        if restaurante_id:
-            respuesta.set_cookie(prueba.COOKIE, prueba.firmar(restaurante_id), httponly=True,
-                                 samesite="lax", max_age=8 * 3600)
-        return respuesta
-
-    @app.middleware("http")
-    async def leer_cookie(request: Request, siguiente):
-        # El bot se crea dentro de esta petición y hereda el restaurante de la cookie.
-        prueba.restaurante_prueba.set(prueba.verificar(request.cookies.get(prueba.COOKIE, "")))
-        return await siguiente(request)
-
-
 if __name__ == "__main__":
-    from pipecat.runner.run import main
+    import uvicorn
 
-    registrar_rutas_de_prueba()
-
-    main()
+    uvicorn.run("voz.servidor:app", port=7860, log_level="warning")

@@ -25,6 +25,8 @@ Cliente ◄── WhatsApp "✅ confirmada" ◄── /eventos/reserva ◄──
 | `arres/servidor.py` | Webhook de WhatsApp, aviso del panel y página de prueba. |
 | `arres/notificaciones.py` | Manda la confirmación o el rechazo por WhatsApp. |
 | `arres/almacen.py` | Lee y escribe en Supabase (o en memoria para probar). |
+| `voz/servidor.py` | Lo que se publica: decide quién puede hablar con el agente (Twilio o el panel). |
+| `voz/prueba.html` | Página de "Hablar con el agente". |
 | `voz/bot.py` | Agente de voz: Deepgram (oído y voz) + Gemini/OpenAI (cerebro). Cartesia opcional. |
 | `voz/limites.py` | Cuelga si nadie contesta (`SILENCIO_MAX`) o al llegar al tope de minutos (`LLAMADA_MAX_MIN`). |
 | `supabase/esquema.sql` | Tablas, seguridad y restaurante demo. **Es el contrato con el panel web.** |
@@ -65,7 +67,7 @@ Cartesia.
 python voz/bot.py
 ```
 
-Abre http://localhost:7860, dale **Connect** y habla. Las reservas que hagas por voz
+Abre http://localhost:7860, toca **Llamar** y habla. Las reservas que hagas por voz
 también aparecen en la página de prueba si usas la misma base (Supabase).
 
 ### Pruebas automáticas
@@ -133,19 +135,43 @@ POST a `https://TU-SERVIDOR/eventos/reserva`, con el header
 
 En local, expón el puerto con `ngrok http 8000` para que Meta te alcance.
 
-## 4. Llamadas de verdad (Twilio)
+## 4. Publicarlo (Railway)
 
-1. Compra un número en Twilio (para números mexicanos piden documentos de la empresa).
-2. Ponlo en `restaurantes.telefono_agente` con formato `+52XXXXXXXXXX`.
-3. Corre `python voz/bot.py -t twilio -x TU-DOMINIO-NGROK` y en Twilio configura el número:
-   *A call comes in* → Webhook → `https://TU-DOMINIO-NGROK/` (POST).
-4. El restaurante activa en su línea el **desvío cuando no contesta u ocupado** hacia ese número.
+Vercel no sirve para la voz: necesita un servidor encendido todo el tiempo. Todo corre junto
+en uno solo (`voz/servidor.py`): llamadas, prueba del panel, WhatsApp y avisos.
 
-## Dónde publicarlo
+1. https://railway.com → **New Project → Deploy from GitHub repo** → este repositorio.
+2. En el servicio, **Settings**: *Root Directory* = `agente` (así encuentra el `Dockerfile`),
+   región **US East** (cerca de Twilio y Supabase) y **Networking → Generate Domain**.
+3. **Variables → Raw Editor**, pega y llena:
 
-Vercel no sirve para la voz (necesita un servidor encendido todo el tiempo). Opciones:
-Fly.io, Railway, Render o un VPS barato. Se corren dos procesos: `uvicorn arres.servidor:app`
-y `python voz/bot.py -t twilio`. **No actives `MODO_PRUEBA` en el servidor público.**
+   ```
+   SUPABASE_URL=
+   SUPABASE_SECRET_KEY=
+   DEEPGRAM_API_KEY=
+   GEMINI_API_KEY=
+   TWILIO_ACCOUNT_SID=
+   TWILIO_AUTH_TOKEN=
+   ```
+4. Abre `https://TU-DOMINIO/salud`: dice qué llave falta o está mal. **No actives
+   `MODO_PRUEBA`** en el servidor público: deja hablar con el agente sin sesión.
+5. En Vercel, `NEXT_PUBLIC_AGENTE_URL` = `https://TU-DOMINIO` y vuelve a publicar el panel.
+
+Medido con llamadas simuladas: unos 400 MB de memoria en uso normal, 630 MB con 8 llamadas a la
+vez y menos de un procesador. Publicar una versión nueva corta las llamadas en curso: hazlo fuera de servicio.
+
+## 5. Llamadas de verdad (Twilio)
+
+1. La cuenta de prueba de Twilio bloquea el audio en vivo (`<Stream>`): actívala con saldo.
+2. Compra un número con voz. Uno de Estados Unidos sale al momento y sirve para la demo; para
+   uno de México piden documentos (constancia de situación fiscal y comprobante de domicilio).
+3. En el número, *A call comes in* → **Webhook** → `https://TU-DOMINIO/llamada` (**HTTP POST**).
+4. En el panel, **Ajustes → Número del agente**: pega el mismo número. Sin eso, contesta que el
+   número no está configurado.
+5. El restaurante activa en su línea el **desvío si no contesta u ocupado** hacia ese número.
+
+Solo Twilio puede entrar por `/llamada` (se comprueba su firma) y solo quien tiene sesión en el
+panel por `/probar`, para que nadie más gaste minutos.
 
 ## Pendiente
 

@@ -8,6 +8,7 @@ pytest.importorskip("pipecat")
 
 from pipecat.frames.frames import EndFrame, TTSSpeakFrame  # noqa: E402
 
+from voz.bot import hasta_el_final  # noqa: E402
 from voz.limites import SIGUES_AHI, Limites  # noqa: E402
 
 
@@ -55,3 +56,17 @@ async def test_si_ya_colgaron_no_dice_nada():
     limites.terminar()
     await asyncio.sleep(0.06)
     assert llamada.dicho == [] and not llamada.colgo
+
+
+async def test_si_cuelga_mientras_se_guarda_la_reserva_se_guarda():
+    guardado = []
+
+    async def guardar():
+        await asyncio.sleep(0.02)
+        guardado.append("reserva")
+
+    llamada = asyncio.create_task(hasta_el_final(guardar()))
+    await asyncio.sleep(0.01)
+    llamada.cancel()
+    await asyncio.sleep(0.03)
+    assert guardado == ["reserva"]

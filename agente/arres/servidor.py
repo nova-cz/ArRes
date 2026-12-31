@@ -17,7 +17,7 @@ from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse
 from pydantic import BaseModel
 
-from . import cerebro, config, notificaciones, whatsapp
+from . import cerebro, config, notificaciones, revision, whatsapp
 from .herramientas import Contexto
 from .modelos import CONFIRMADA, LLEGO, NO_LLEGO, RECHAZADA
 from .textos import fecha_legible, normalizar_telefono
@@ -25,7 +25,7 @@ from .textos import fecha_legible, normalizar_telefono
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
 log = logging.getLogger("arres.servidor")
 
-app = FastAPI(title="ArRES agente")
+app = FastAPI(title="ArRES agente", docs_url=None, redoc_url=None, openapi_url=None)
 _vistos: deque[str] = deque(maxlen=1000)  # Meta reintenta avisos: no contestar dos veces
 # Un turno por cliente: si manda tres mensajes seguidos se contestan en orden, no a la vez.
 _turnos: WeakValueDictionary[tuple[str, str], asyncio.Lock] = WeakValueDictionary()
@@ -33,7 +33,10 @@ _turnos: WeakValueDictionary[tuple[str, str], asyncio.Lock] = WeakValueDictionar
 
 @app.get("/salud")
 async def salud() -> dict:
-    return {"ok": True, "whatsapp": whatsapp.configurado(), "modo_prueba": _modo_prueba()}
+    """Qué está listo y qué falta. Nunca muestra las llaves."""
+    servicios = await revision.revisar()
+    return {"listo": all(e == revision.OK for e in servicios.values()), **servicios,
+            "whatsapp": whatsapp.configurado(), "modo_prueba": _modo_prueba()}
 
 
 # ---------------------------------------------------------------------------
